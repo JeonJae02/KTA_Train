@@ -3,7 +3,8 @@
 
     classify_all (+ 헤드)   이 사이클 창에서 증거 E 이상인 사유 전부. 우선순위로 고르지 않는다
       └ PersistFilter       (펌프, 사유) 마다: 그날 누적 15분 이상 뜬 날이 생산일 3일 연속이면 확정 (pump_persist.py)
-         └ alerts()         확정 사유 중 우선순위로 하나 → 아래 경보 형식 그대로. pattern 은 안 띄운다
+         └ alerts()         확정 사유 중 우선순위로 하나 → 아래 경보 형식 그대로
+AE 점수로만 알림이고 규칙 증거가 모두 E 미만이면(예전 pattern) 사유가 없으므로 경보도 없다 — 봐도 할 일이 없어서 뺐다 (2026-11-30).
 
 지속 필터는 사유 이름만 보고 시간을 센다 — RULES·evidence 를 고쳐도 필터는 손댈 필요가 없다.
 show=True 는 운영일마다 (펌프, 사유) 가 처음 나갈 때. 덧붙는 필드 codes (확정 사유 전부, 우선순위 순), streak (연속 생산일).
@@ -28,7 +29,6 @@ COMMON_WINDOW_MIN = 30      # 여러 펌프 동시 판정 창
 COMMON_MIN_PUMPS = 3
 #: 지속 필터 (pump_persist.py) — 그날 그 사유로 알림 누적 15분 이상인 날이 생산일 3일 연속이면 확정 (2026-11-23 한 달 재생)
 PERSIST = {"min_minutes": 15, "days": 3, "min_cycles": 100, "max_gap_sec": 300, "bypass": ("flowmeter_fail",)}
-HIDDEN = {"pattern"}        # 띄우지 않는 사유 — 무엇을 하라는 말이 없다
 
 
 # --------------------------------------------------------------------------- #
@@ -42,32 +42,29 @@ RULES = {
                              "message": "헤드 토출 저항 증가 · POL·ISO 동시 압력 상승 (노즐·믹싱헤드 점검)",
                              "when": "같은 헤드 슬롯 POL·ISO 둘 다 RP 또는 P0 ≥ 0.5"},
     "head_resistance_low": {"part": "head", "type": "pressure", "priority": 1,
-                            "message": "헤드 토출 저항 감소 · POL·ISO 동시 압력 하강 (노즐 마모·열림 점검)",
+                            "message": "헤드 토출 저항 감소 · POL·ISO 동시 압력 하강 (노즐 마모·인젝션 열림 점검)",
                             "when": "같은 헤드 슬롯 POL·ISO 둘 다 RP 또는 P0 ≤ −0.5"},
     "flowmeter_low": {"part": "flowmeter", "type": "flow", "priority": 2,
                       "message": "유량계 측정 이상 의심 · 같은 회전수 대비 유량값 감소, 토출 압력은 정상",
                       "when": "증거 −PR (RP ≥ −0.25 일 때)"},
     "pump_output_low": {"part": "pump", "type": "pump", "priority": 2,
-                        "message": "펌프 토출 저하 · 같은 회전수 대비 유량·압력 함께 감소 (펌프 마모·흡입 점검)",
+                        "message": "펌프 성능 저하 · 같은 RPM 대비 유량·압력 함께 감소 (펌프 마모·필터 점검)",
                         "when": "증거 min(−PR, −RP) (둘 다 ≤ −0.25)"},
     "line_resistance_high": {"part": "pressure", "type": "pressure", "priority": 3,
-                             "message": "토출 배관·노즐 저항 증가 · 같은 유량 대비 압력 상승",
+                             "message": "토출 배관 저항 증가 · 같은 유량 대비 압력 상승(필터 점검)",
                              "when": "증거 max(RP, P0)"},
     "line_resistance_low": {"part": "pressure", "type": "pressure", "priority": 3,
                             "message": "토출 배관 저항 감소 · 같은 유량 대비 압력 하강 (노즐 열림·누설 의심)",
                             "when": "증거 max(−RP, −P0)"},
     "flow_reading_high": {"part": "flowmeter", "type": "flow", "priority": 4,
-                          "message": "유량값 증가 · 같은 회전수 대비 유량 상승 (유량계·슬립 확인)",
+                          "message": "유량값 증가 · 같은 RPM 대비 유량 상승 (유량계·슬립 확인)",
                           "when": "증거 PR (|RP| < 0.5 일 때)"},
     "response_change": {"part": "pump", "type": "pump", "priority": 4,
-                        "message": "펌프 응답 변화 · 증압·감속·압력해제 시간이 평소와 다름 (모터·인버터·밸브 점검)",
+                        "message": "펌프 응답 변화 · 증압·감속·압력해제 시간이 평소와 다름 (모터 점검)",
                         "when": "증거 max |응답 시간, 감속 반감, 압력 해제 반감|"},
     "flow_fluctuation": {"part": "flowmeter", "type": "flow", "priority": 5,
                          "message": "유량 흔들림 변화 · 유량 신호가 평소와 다르게 흔들림 (유량계·기포 확인)",
                          "when": "증거 |CV|"},
-    "pattern": {"part": "pump", "type": "pump", "priority": 6,
-                "message": "펌프 운전 패턴 변화 · 여러 지표의 관계가 평소와 다름",
-                "when": "위 규칙 증거가 모두 0.5 미만 (AE 패턴 점수로만 알림)"},
 }
 COMMON_SUFFIX = " — 같은 시각 다른 펌프 {n}대도 같은 판정 (재료 온도·공정 조건 등 공통 원인 확인)"
 
@@ -89,19 +86,19 @@ def evidence(z):
 
 
 def classify(z):
-    """창 중앙 zn → (규칙 코드, 증거). 펌프 하나만 보고 증거가 가장 큰 것 하나 — 확인용 (경보는 classify_all)."""
+    """창 중앙 zn → (규칙 코드, 증거). 펌프 하나만 보고 증거가 가장 큰 것 하나 — 확인용 (경보는 classify_all). 없으면 None."""
     if not z:
-        return "pattern", {}
+        return None, {}
     ev = evidence(z)
     if ev["flowmeter_low"] >= STRONG:
         return "flowmeter_fail", ev
     code = max(ev, key=ev.get)
-    return (code if ev[code] >= E else "pattern"), ev
+    return (code if ev[code] >= E else None), ev
 
 
 def classify_all(z):
     """창 중앙 zn → (증거 E 이상인 사유 전부, 증거). 하나로 고르지 않는다 — 우선순위 높은 사유가 낮은 사유의
-    연속성을 가리지 않게, 지속 필터에는 전부 넘기고 고르는 건 띄울 때 한다. 아무것도 없으면 빈 집합 (pattern 없음)."""
+    연속성을 가리지 않게, 지속 필터에는 전부 넘기고 고르는 건 띄울 때 한다. 아무것도 없으면 빈 집합."""
     if not z:
         return set(), {}
     ev = evidence(z)
@@ -181,7 +178,7 @@ class PumpDiagnoser:
 
     def _pick(self, pump, st):
         """확정 사유 중 띄울 것 하나: 우선순위 → 같으면 오늘 오래 뜬 쪽. 없으면 None."""
-        cand = [c for c in st["confirmed"] if c not in HIDDEN]
+        cand = list(st["confirmed"])
         if not cand:
             return None
         mins = self.persist.minutes(pump, st["od"])
@@ -199,7 +196,7 @@ class PumpDiagnoser:
             code = top[pump]
             if pump in done or code is None:
                 continue
-            others = sorted((c for c in st["confirmed"] if c not in HIDDEN and c != code), key=lambda c: RULES[c]["priority"])
+            others = sorted((c for c in st["confirmed"] if c != code), key=lambda c: RULES[c]["priority"])
             info = {"codes": [code] + others, "streak": self.persist.streak(pump, code, st["od"])}
             if code.startswith("head_"):
                 partner = self._partner(pump)
