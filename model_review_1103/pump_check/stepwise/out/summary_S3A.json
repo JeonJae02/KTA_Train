@@ -1,20 +1,18 @@
 {
  "S3A": {
-  "경보(show)": 37,
-  "펌프·사유·날": 37,
-  "펌프·날": 36,
+  "경보(show)": 26,
+  "펌프·사유·날": 26,
+  "펌프·날": 25,
   "사유별": {
-   "pump_flowmeter_low": 29,
-   "pump_line_resistance_high": 6,
-   "pump_flow_fluctuation": 1,
+   "pump_line_resistance_high": 23,
+   "pump_flow_fluctuation": 2,
    "pump_line_resistance_low": 1
   },
   "펌프별": {
-   "P2": 31,
+   "P2": 21,
    "P6": 3,
    "I1": 1,
-   "I4": 1,
-   "P5": 1
+   "I4": 1
   },
   "알림 창 비율 %": {
    "I1": 8.87,

@@ -24,7 +24,7 @@ from tools_yeji.pump_models.pump_params import load_settings
 from tools_yeji.pump_models.pump_persist import PersistFilter, op_day
 
 E = 0.5                     # 판정 최소 증거 (정상 한계의 절반, 창 10사이클 중앙값 기준)
-STRONG = 5.0                # 유량계 "고장" 으로 올리는 증거
+STRONG = 5.0                # 유량계 "고장": 펌프 잔차 ≤ −STRONG 이고 압력은 안 내려감 (RP ≥ −E/2)
 COMMON_WINDOW_MIN = 30      # 여러 펌프 동시 판정 창
 COMMON_MIN_PUMPS = 3
 #: 지속 필터 (pump_persist.py) — 그날 그 사유로 알림 누적 15분 이상인 날이 생산일 3일 연속이면 확정 (2026-11-23 한 달 재생)
@@ -44,9 +44,6 @@ RULES = {
     "head_resistance_low": {"part": "head", "type": "pressure", "priority": 1,
                             "message": "헤드 토출 저항 감소 · POL·ISO 동시 압력 하강 (노즐 마모·인젝션 열림 점검)",
                             "when": "같은 헤드 슬롯 POL·ISO 둘 다 RP 또는 P0 ≤ −0.5"},
-    "flowmeter_low": {"part": "flowmeter", "type": "flow", "priority": 2,
-                      "message": "유량계 측정 이상 의심 · 같은 회전수 대비 유량값 감소, 토출 압력은 정상",
-                      "when": "증거 −PR (RP ≥ −0.25 일 때)"},
     "pump_output_low": {"part": "pump", "type": "pump", "priority": 2,
                         "message": "펌프 성능 저하 · 같은 RPM 대비 유량·압력 함께 감소 (펌프 마모·필터 점검)",
                         "when": "증거 min(−PR, −RP) (둘 다 ≤ −0.25)"},
@@ -70,12 +67,14 @@ COMMON_SUFFIX = " — 같은 시각 다른 펌프 {n}대도 같은 판정 (재�
 
 
 def evidence(z):
-    """z: {피처: 창 중앙 zn}. 반환 {규칙: 증거} (헤드·고장 규칙 제외 — 그건 상위에서)."""
+    """z: {피처: 창 중앙 zn}. 반환 {규칙: 증거} (헤드·고장 규칙 제외 — 그건 상위에서).
+    유량계 측정 이상(flowmeter_low: 펌프 잔차만 낮고 압력은 정상)은 뺐다 (2026-11-30). 유량 되먹임이 없어 유량값이 조금
+    낮게 읽혀도 실제 토출은 그대로라 할 일이 없고, 재생에서는 P2 펌프 교체 뒤 새 수준(−1.6%)에 '유량계' 이름을 붙여
+    배관 저항 증가를 가렸다. 크게 망가지면 flowmeter_fail, 실제 배합 어긋남은 FT/SV 규칙(P-08)이 본다."""
     g = lambda k: float(z.get(k, 0.0)) if z.get(k) is not None and np.isfinite(z.get(k)) else 0.0  # noqa: E731
     PR, RP, P0, CV = g("pump_resid"), g("r_phys"), g("P0"), g("ft_cv")
     SH = max(abs(g("t_self")), abs(g("decel_half_sec")), abs(g("release_half_sec")))
     return {
-        "flowmeter_low": max(0.0, -PR) if RP >= -E / 2 else 0.0,
         "pump_output_low": min(-PR, -RP) if (PR <= -E / 2 and RP <= -E / 2) else 0.0,
         "line_resistance_high": max(RP, P0, 0.0) if RP >= 0 or P0 >= E else 0.0,
         "line_resistance_low": max(-RP, -P0, 0.0) if RP <= 0 or P0 <= -E else 0.0,
@@ -85,12 +84,18 @@ def evidence(z):
     }
 
 
+def _flowmeter_fail(z):
+    """펌프 잔차 ≤ −STRONG 이고 압력은 안 내려감 → 유량계 고장 (3일 기다리지 않음, PERSIST bypass)."""
+    g = lambda k: float(z.get(k, 0.0)) if z.get(k) is not None and np.isfinite(z.get(k)) else 0.0  # noqa: E731
+    return -g("pump_resid") >= STRONG and g("r_phys") >= -E / 2
+
+
 def classify(z):
     """창 중앙 zn → (규칙 코드, 증거). 펌프 하나만 보고 증거가 가장 큰 것 하나 — 확인용 (경보는 classify_all). 없으면 None."""
     if not z:
         return None, {}
     ev = evidence(z)
-    if ev["flowmeter_low"] >= STRONG:
+    if _flowmeter_fail(z):
         return "flowmeter_fail", ev
     code = max(ev, key=ev.get)
     return (code if ev[code] >= E else None), ev
@@ -103,7 +108,7 @@ def classify_all(z):
         return set(), {}
     ev = evidence(z)
     codes = {k for k, v in ev.items() if v >= E}
-    if ev["flowmeter_low"] >= STRONG:
+    if _flowmeter_fail(z):
         codes.add("flowmeter_fail")
     return codes, ev
 
