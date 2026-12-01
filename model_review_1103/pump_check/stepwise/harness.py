@@ -401,7 +401,7 @@ def rejudge(rp, meta, tag):
         s["in_scope"] &= ~rp["hold"].astype(bool).to_numpy()
     win = WindowTracker(meta)
     with redirect_stdout(StringIO()):
-        diag = PumpDiagnoser(SET)
+        diag = PumpDiagnoser(SET, stats=meta["stats"])
     alerts, lv = [], []
     zcols = [f"zn_{f}" for f in FEATURES]
     Z = s[zcols].to_numpy(float)
@@ -449,7 +449,7 @@ def rejudge_retrain(d_ds, d_rp, base_meta, tag, weeks, use_level=True):
     meta = make_meta(d_ds, base_meta, True)
     win = WindowTracker(meta)
     with redirect_stdout(StringIO()):
-        diag = PumpDiagnoser(SET)
+        diag = PumpDiagnoser(SET, stats=meta["stats"])
     alerts, lv, scored, log = [], [], [], []
     zcols = [f"zn_{f}" for f in FEATURES]
     for k in range(len(bounds) - 1):

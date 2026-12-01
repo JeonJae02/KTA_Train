@@ -58,7 +58,8 @@ class PumpRealtimeGroup:
         self.adj = FeatureAdjuster.load(artifact_dir or ASSET_DIR,
                                         state_path=os.path.join(data_dir, ADJUST_STATE_FILE) if data_dir else None)
         self.win = WindowTracker(self.scorer.meta)
-        self.diag = PumpDiagnoser(s, persist_path=os.path.join(data_dir, PERSIST_FILE) if data_dir else None)
+        self.diag = PumpDiagnoser(s, persist_path=os.path.join(data_dir, PERSIST_FILE) if data_dir else None,
+                                  stats=self.scorer.meta["stats"])
         self.aliases = tag_aliases(s)
         self.tags = {p: set(self.setup[p].required_tags()) for p in self.pumps}
         # 이 펌프만의 태그(BuildUp·SV·Hz·FT·PT)가 row 에 있어야 tick 을 진행한다. 나머지(탱크 온도 — 같은 탱크 펌프끼리,

@@ -28,7 +28,14 @@ STRONG = 5.0                # 유량계 "고장": 펌프 잔차 ≤ −STRONG �
 COMMON_WINDOW_MIN = 30      # 여러 펌프 동시 판정 창
 COMMON_MIN_PUMPS = 3
 #: 지속 필터 (pump_persist.py) — 그날 그 사유로 알림 누적 15분 이상인 날이 생산일 3일 연속이면 확정 (2026-11-23 한 달 재생)
-PERSIST = {"min_minutes": 15, "days": 3, "min_cycles": 100, "max_gap_sec": 300, "bypass": ("flowmeter_fail",)}
+PERSIST = {"min_minutes": 15, "days": 3, "min_cycles": 100, "max_gap_sec": 300,
+           "bypass": ("flowmeter_fail", "pump_output_trend")}
+#: 서서히 저하 추세 (pump_output_trend, 2026-12-01 P-17) — 3일 규칙을 기다리지 않는다.
+#: 근거: P5 11/21 매터링 펌프 교체 전 2.5일 동안 잔차가 계속 내려감(첫 징후 → 교체가 3일보다 짧다). 재생에서 교체 2.7일 전 · P7 유량계 전조 7시간 전
+TREND_H = 24.0              # 비교 구간 (생산시간 — 사이클 사이 간격을 max_gap_sec 까지만 센다)
+TREND_D = 0.4               # 그 사이 잔차 창 zn 하락
+TREND_MIN_PCT = 0.5         # 원래 값(펌프 잔차 %)으로도 이만큼 — 정상 폭이 아주 좁은 펌프의 z 부풀림 방지 (I4 −0.15%)
+TREND_LONG_STOP_H = 36.0    # 비교 구간에 이보다 긴 정지가 끼면 보지 않는다 — 연휴 뒤 일시 변화 (P1 9/28). 일요일(약 30시간)은 괜찮다
 
 
 # --------------------------------------------------------------------------- #
@@ -44,9 +51,12 @@ RULES = {
     "head_resistance_low": {"part": "head", "type": "pressure", "priority": 1,
                             "message": "헤드 토출 저항 감소 · POL·ISO 동시 압력 하강 (노즐 마모·인젝션 열림 점검)",
                             "when": "같은 헤드 슬롯 POL·ISO 둘 다 RP 또는 P0 ≤ −0.5"},
+    "pump_output_trend": {"part": "pump", "type": "pump", "priority": 1,
+                          "message": "펌프 성능 저하 진행 중 · 같은 RPM 대비 유량이 하루 사이 계속 줄어듦 (펌프 마모·흡입 점검)",
+                          "when": "pump_output_low 이면서 잔차 창이 24 생산시간 동안 서서히 0.4 zn · 0.5%p 이상 하락 (3일 규칙 bypass)"},
     "pump_output_low": {"part": "pump", "type": "pump", "priority": 2,
                         "message": "펌프 성능 저하 · 같은 RPM 대비 유량·압력 함께 감소 (펌프 마모·필터 점검)",
-                        "when": "증거 min(−PR, −RP) (둘 다 ≤ −0.25)"},
+                        "when": "증거 −PR (PR ≤ −0.5 이고 RP ≤ +0.25 — 압력이 오르지 않음)"},
     "line_resistance_high": {"part": "pressure", "type": "pressure", "priority": 3,
                              "message": "토출 배관 저항 증가 · 같은 유량 대비 압력 상승(필터 점검)",
                              "when": "증거 max(RP, P0)"},
@@ -75,7 +85,9 @@ def evidence(z):
     PR, RP, P0, CV = g("pump_resid"), g("r_phys"), g("P0"), g("ft_cv")
     SH = max(abs(g("t_self")), abs(g("decel_half_sec")), abs(g("release_half_sec")))
     return {
-        "pump_output_low": min(-PR, -RP) if (PR <= -E / 2 and RP <= -E / 2) else 0.0,
+        # 정량 펌프가 덜 보내면 고정 저항에서 압력도 같은 비율로 내려간다. 압력의 정상 폭이 잔차보다 넓어 z로는 작게 나오므로
+        # (P5 11/18 ~ 20: 잔차 −0.6 ~ −0.8, 압력 −0.3) '압력이 오르지 않음'만 본다 — 압력이 오르면 배관 저항 쪽 (2026-12-01 P-17)
+        "pump_output_low": max(0.0, -PR) if (PR <= -E and RP <= E / 2) else 0.0,
         "line_resistance_high": max(RP, P0, 0.0) if RP >= 0 or P0 >= E else 0.0,
         "line_resistance_low": max(-RP, -P0, 0.0) if RP <= 0 or P0 <= -E else 0.0,
         "flow_reading_high": max(0.0, PR) if abs(RP) < E else 0.0,
@@ -148,7 +160,8 @@ class PumpDiagnoser:
     """사이클마다 ① 사유 전부 뽑기(classify_all + 헤드) → ② 지속 필터(PersistFilter) → alerts() 에서 ③ 우선순위로 하나 골라
     릴레이 경보 형식으로 낸다. ①·③ 은 규칙이 바뀌면 같이 바뀌고, ② 는 사유 이름만 보므로 그대로 둔다."""
 
-    def __init__(self, settings=None, persist=None, persist_path=None):
+    def __init__(self, settings=None, persist=None, persist_path=None, stats=None):
+        """stats: meta["stats"] — 잔차 zn 을 원래 값(%)으로 바꾸는 데 쓴다(추세 크기 조건). 없으면 크기 조건을 건너뛴다."""
         s = settings or load_settings()
         self.slot = {p: (v["head"], v["slot"]) for p, v in s["pumps"].items()}
         self.name = {p: v["name"] for p, v in s["pumps"].items()}
@@ -157,12 +170,23 @@ class PumpDiagnoser:
         self.state = {}                                     # pump -> {z, code, codes, confirmed, ev, t, od} (알림 등급일 때만)
         self.recent = deque(maxlen=500)                     # (t, pump, code) — 동시 판정 (띄운 경보 기준)
         self._shown = set()                                 # (운영일, 펌프들, 사유) — 그날 이미 show=True 로 낸 것
+        # 추세: 펌프마다 (생산시간, 잔차 창 zn) — 자동운전 사이클마다. 재시작하면 비어서 24 생산시간 뒤부터 본다
+        self._hist = {}
+        self._last_t = {}
+        self._long_stop = {}                                # pump -> 마지막 긴 정지 직후의 생산시간
+        pct = {}
+        for k, st in (stats or {}).items():
+            pct.setdefault(k.split("|")[0], []).append(st["zq"]["pump_resid"] * st["scale"]["pump_resid"])
+        self._pct = {p: float(np.median(v)) for p, v in pct.items()}   # zn 1 = 잔차 몇 %
 
     def update(self, pump, w, t):
         """w: WindowTracker.update 결과. 자동운전 사이클마다 부른다 — 정상 사이클도 지속 필터의 시간·생산일 계산에 쓴다."""
         t = pd.Timestamp(t)
+        self._record(pump, w.get("zn_med"), t)
         alert = w.get("pump_level") == "알림"
         codes, ev = classify_all(w.get("zn_med")) if alert else (set(), {})
+        if alert and "pump_output_low" in codes and self._trend(pump):
+            codes.add("pump_output_trend")
         if alert:
             # 헤드: 짝도 알림 상태이고 같은 방향 저항이 떠 있으면 헤드 사유를 더한다 (배관 사유도 그대로 둔다 — 띄울 때 헤드가 이긴다)
             partner = self._partner(pump)
@@ -176,6 +200,43 @@ class PumpDiagnoser:
             return
         self.state[pump] = {"z": w.get("zn_med") or {}, "code": classify(w.get("zn_med"))[0], "codes": codes,
                             "confirmed": confirmed, "ev": ev, "t": t, "od": op_day(t)}
+
+    def _record(self, pump, z, t):
+        q = self._hist.setdefault(pump, deque(maxlen=20000))
+        last = self._last_t.get(pump)
+        gap = (t - last).total_seconds() if last is not None else None
+        pt = q[-1][0] + min(gap, PERSIST["max_gap_sec"]) / 3600.0 if (q and gap is not None) else 0.0
+        if gap is not None and gap > TREND_LONG_STOP_H * 3600:
+            self._long_stop[pump] = pt
+        self._last_t[pump] = t
+        pr = (z or {}).get("pump_resid")
+        if pr is not None and np.isfinite(pr):
+            q.append((pt, float(pr)))
+
+    def _trend(self, pump):
+        """잔차 창이 최근 TREND_H 생산시간 동안 서서히(한 시간 하락 ≤ 전체의 절반) TREND_D zn · TREND_MIN_PCT % 이상 내려갔고
+        지금 ≤ −E 이며, 그 구간에 긴 정지가 없는가."""
+        q = self._hist.get(pump)
+        if not q or q[-1][0] < TREND_H:
+            return False
+        a = np.array(q)
+        now_t = a[-1, 0]
+        a = a[a[:, 0] >= now_t - TREND_H - 0.5]
+        b = np.floor(a[:, 0] - (now_t - TREND_H)).astype(int)     # 생산시간 1시간 칸 (−1 ~ 24)
+        keys = np.unique(b)
+        if len(keys) < 12 or keys.min() > 1:
+            return False
+        med = np.array([np.median(a[b == k, 1]) for k in keys])
+        past, now = float(np.median(med[:2])), float(med[-1])
+        drop = past - now
+        if now > -E or drop < TREND_D:
+            return False
+        if self._pct and drop * self._pct.get(pump, 1.0) < TREND_MIN_PCT:
+            return False
+        ls = self._long_stop.get(pump)
+        if ls is not None and ls >= now_t - TREND_H - 0.5:
+            return False
+        return float(np.max(-np.diff(med))) <= 0.5 * drop
 
     def _partner(self, pump):
         other = ("I" if pump.startswith("P") else "P") + pump[1:]
