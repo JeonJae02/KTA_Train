@@ -16,6 +16,7 @@ S2 계단 뒤 새 정상 (P-05 · P-10) — 자동 운전 사이클만
   - y = 100·ln(P0 − c). 앞 30 · 뒤 30 사이클 중앙값 차이가 문턱(정상 반폭의 절반) 이상이고 표준오차의 5배 이상이면 후보,
     커지는 동안 따라가고 10사이클 뒤에도 새 수준 쪽이면 확정
   - 새 수준이 정상 반폭 안이면 그 수준을 기준으로 다시 잡는다(P0 · r_phys 를 기준 수준으로 되돌림). 밖이면 그대로 — 경보 대상
+  - auto_adopt = false 인 펌프(사람이 '진행 중인 이상'으로 둔 펌프)는 계단을 기록만 하고 새 정상으로 받지 않는다
   - 자동 운전이 3일 넘게 끊겼다 다시 시작하면, 처음 30사이클 수준으로 같은 규칙을 한 번 적용한다(그 사이 계단을 못 봤을 수 있다)
 S3 레시피 치우침 (P-11)
   - r_phys ← r_phys · exp(−표[(펌프, 묶음, SV)]/100). 표에 없는 SV 는 0
@@ -93,7 +94,7 @@ class _Steps:
                 lv0 = float(np.median(list(self.y)[-W:])) - k["ref_p0"]
                 if abs(lv0 - off[0]) >= thr:
                     r0 = float(np.median(list(self.e)[-W:]))
-                    adopt = abs(lv0) <= half
+                    adopt = abs(lv0) <= half and k.get("auto_adopt", True)
                     rec = {"kind": "gap", "d_pct": lv0 - off[0], "level_p0": lv0, "level_r": r0, "adopt": adopt}
                     if adopt:
                         new = off = (lv0, r0)
@@ -117,7 +118,7 @@ class _Steps:
                     k0 = self.n - len(self.y)
                     op = float(np.median(list(self.y)[bs - k0:])) - k["ref_p0"]
                     orr = float(np.median(list(self.e)[bs - k0:]))
-                    adopt = abs(op) <= half
+                    adopt = abs(op) <= half and k.get("auto_adopt", True)
                     rec = {"kind": "step", "d_pct": bd, "level_p0": op, "level_r": orr, "adopt": adopt}
                     if adopt:
                         new = (op, orr)

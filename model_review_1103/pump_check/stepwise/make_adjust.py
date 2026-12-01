@@ -41,11 +41,12 @@ def heat_med(df):
     return out
 
 
-def build_coef(co1, co2, tab, hmed, init):
+def build_coef(co1, co2, tab, hmed, init, hold=()):
     pumps = {}
     for p in h.ISO + h.POL:
         a, b = co1[p], co2[p]
         k = {"material": "ISO" if p in h.ISO else "POL", "c": float(a["c"]), "r": float(a["r"]), "H_med": hmed[p],
+             "auto_adopt": p not in hold,
              "ref_p0": b["ref_p0"], "p0_half": b["p0_half"], "thr": b["thr"],
              "ref_r": {str(float(sv)): float(v) for sv, v in b["ref_r"].items()}, "ref_r_all": b["ref_r_all"]}
         if p in h.ISO:
@@ -143,6 +144,8 @@ EXCLUDE = [
     ("P6", "2026-11-10", "2026-12-31", "P6 11-10 계단(E13) 뒤 — 현장 B3 회신 전"),
 ]
 JOURNAL_TO = pd.Timestamp("2026-11-16")      # 일지(02_전체업무.csv) 마지막 날
+#: 사람이 '진행 중인 이상'으로 둔 펌프 — 실시간 계단 감지가 새 정상을 자동으로 받지 않는다 (사람이 기준선을 다시 맞출 때 정한다)
+HOLD = sorted({p for p, a, b, _ in EXCLUDE if pd.Timestamp(b) >= pd.Timestamp("2026-12-31")})
 
 
 def load_cycles():
@@ -203,10 +206,23 @@ def fit_all(df, N, quiet=False):
     co1 = h.fit_s1(df)
     co2 = h.fit_s2(h.apply_s1(df, co1))
     hmed = heat_med(df)
+    # S2 의 두 값은 뜻이 다르다
+    #   계단 감지 문턱 thr  = 한 수준 안 잡음보다 커야 한다 → 정상 날마다 하루 안 폭(99.75 − 0.25 분위의 절반)의 중앙값 ÷ 2
+    #                         (전 기간 분포로 재면 노즐 조정 수준이 섞여 부푼다: I6 7 → 24%. 하루 안 폭은 9월 값과 같다: I1 7.7 · I5 10.1)
+    #   새 정상 받는 범위 p0_half = 같은 하루 안 폭 (전 기간 분포로 재면 다시 부푼다: I6 48% · P2 17% → P2 를 +16% 에서 흡수)
+    #   사람이 '진행 중인 이상'으로 둔 펌프(EXCLUDE 끝이 데이터 끝 뒤)는 auto_adopt = False — 계단을 받지 않고 경보로 남긴다
+    d1 = h.apply_s1(df[(df.role == "fit") & df.P0.notna()], co1)
+    for p in co2:
+        d = d1[d1.pump == p]
+        y = 100 * np.log((d.P0 - co2[p]["c"]).clip(lower=0.5))
+        daily = y.groupby(d.day).agg(lambda v: (np.percentile(v, 99.75) - np.percentile(v, 0.25)) / 2 if len(v) >= MIN_DAY_AUTO else np.nan).dropna()
+        if len(daily) >= 3:
+            co2[p]["p0_half"] = float(daily.median()); co2[p]["thr"] = co2[p]["p0_half"] / 2
     # 보정기 1차(레시피 표 없이) → S3 표 → 2차 → 기간 끝 상태
-    a1 = run_adjuster(FeatureAdjuster(build_coef(co1, co2, {}, hmed, {})), df)
+    a1 = run_adjuster(FeatureAdjuster(build_coef(co1, co2, {}, hmed, {}, HOLD)), df)
     tab = h.fit_s3(a1)
-    adj = FeatureAdjuster(build_coef(co1, co2, tab, hmed, {}))
+    adj = FeatureAdjuster(build_coef(co1, co2, tab, hmed, {}, HOLD))
+    adj.log = __import__("collections").deque()            # 빌드에선 계단 기록을 전부 남긴다 (실시간은 최근 200개)
     a2 = run_adjuster(adj, df)
     base_meta = json.load(open(f"{ASSET_SRC}/meta.json"))
     meta = h.make_meta(a2, base_meta, True)
@@ -214,7 +230,9 @@ def fit_all(df, N, quiet=False):
     meta["baseline_build"] = {"created": pd.Timestamp.now().isoformat(timespec="seconds"),
                               "period": [str(df.day.min()), str(df.day.max())], "normal_days": nd,
                               "n_fit": int((a2.role == "fit").sum())}
-    coef = build_coef(co1, co2, tab, hmed, adj.dump())
+    coef = build_coef(co1, co2, tab, hmed, adj.dump(), HOLD)
+    meta["baseline_build"]["s2_half"] = {p: co2[p]["thr"] * 2 for p in co2}
+    meta["baseline_build"]["s2_adopt_half"] = {p: co2[p]["p0_half"] for p in co2}
     if not quiet:
         print(f"맞춤 끝 ({time.time() - t0:.0f}s) · S3 표 {len(tab)}칸", flush=True)
     return coef, meta, a2, adj, tab
@@ -242,6 +260,8 @@ def refine(normal_csv, out_csv):
     for it in range(1, REFINE_MAX + 1):
         t0 = time.time()
         coef, meta, a2, adj, tab = fit_all(df, N, quiet=True)
+        if it == 1:
+            print("  S2 계단 문턱(%):", {p: round(v / 2, 1) for p, v in meta["baseline_build"]["s2_half"].items()}, flush=True)
         z = day_levels(a2, meta, N)
         out = []
         for (p, d), r in z.iterrows():
@@ -278,6 +298,8 @@ def build(normal_csv, out_dir):
     lg = pd.DataFrame(list(adj.log))
     if len(lg):
         print("계단:", len(lg), "새 정상", int(lg.adopt.sum()))
+        lg.to_csv(f"{out_dir}/steps.csv", index=False, encoding="utf-8-sig")
+    print("계단 문턱 / 새 정상 범위 (P0 %):", {p: (round(k["thr"], 1), round(k["p0_half"], 1)) for p, k in coef["pumps"].items()})
     # 같은 기간 재생 (학습에 쓴 기간이라 참고용)
     a2["hold"] = False
     s, A_, L = h.rejudge(a2, meta, "build")
